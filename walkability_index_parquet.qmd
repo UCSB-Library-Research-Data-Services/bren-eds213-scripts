@@ -1,0 +1,116 @@
+---
+title: "walkability_index"
+---
+
+## The National walkability index
+
+
+The National **Walkability Index** is a nationwide geographic data resource that ranks block groups according to their relative walkability. The national dataset includes walkability scores for all US Census block groups as well as the underlying attributes that are used to rank the block groups.
+
+The index was developed using selected variables on density, diversity of land uses, and proximity to transit from the Smart Location Database. 
+
+Here is the user guide of this index: <https://www.epa.gov/sites/default/files/2021-06/documents/national_walkability_index_methodology_and_user_guide_june2021.pdf>
+
+The index range from 1 to 20, where 1 is the least walkable and 20 the most walkable.
+
+Here are four main categories:
+
+- Least walkable: 1 -5.75
+- Below average: 5.76 - 10.5
+- Above average: 10.51 - 15.25
+- Most walkable: 15.26 - 20
+
+![](../../img/walkability_index_scale.png){fig-alt="Walkability index scale"}
+
+
+## Data Analysis
+
+To conduct our analysis we are going to use the `spatial` and `httfs` DuckDB extensions:
+
+```sql
+-- INSTALL spatial;
+LOAD spatial;
+-- INSTALL httpfs;
+LOAD httpfs;
+```
+
+
+
+```sql
+-- Let's try an analysis: Let's compute the number of block and their average area per tract for the states of CA, NV, OR, WA 
+-- Sate FIPS: https://www.bls.gov/respondents/mwr/electronic-data-interchange/appendix-d-usps-state-abbreviations-and-fips-codes.htm
+-- Adapted from https://medium.com/center-for-coastal-climate-resilience-visualizatio/optimal-geoparquet-partitioning-strategy-33331874ef6c
+
+SELECT
+  STATEFP,
+  TRACTCE,
+  COUNT(*) AS block_count,
+  AVG(ST_Area(geometry)) AS avg_area
+FROM walk84
+WHERE STATEFP IN ('06', '32', '41', '53')
+GROUP BY TRACTCE, STATEFP
+ORDER BY block_count DESC;
+```
+
+```sql
+-- Let's try an analysis: Let's compute the number of block and their average area per tract for the states of CA, NV, OR, WA 
+-- Sate FIPS: https://www.bls.gov/respondents/mwr/electronic-data-interchange/appendix-d-usps-state-abbreviations-and-fips-codes.htm
+-- Adapted from https://medium.com/center-for-coastal-climate-resilience-visualizatio/optimal-geoparquet-partitioning-strategy-33331874ef6c
+
+SELECT
+  STATEFP,
+  COUNT(*) AS tract_count,
+  AVG(ST_Area(geometry)) AS avg_area
+FROM walk84
+WHERE STATEFP IN ('06', '32', '41', '53')
+GROUP BY STATEFP
+ORDER BY tract_count DESC;
+```
+
+
+## Dataset preparation 
+
+The walkability index came as an ESRI geodatabase. The spatial extension can directly read this file format:
+
+```sql
+-- INSTALL spatial;
+LOAD spatial;
+-- INSTALL httpfs;
+LOAD httpfs;
+
+-- Let's have a look at the data
+SELECT * FROM ST_Read(Natl_WI.gdb) LIMIT 10;
+
+
+-- Save it as a table
+DROP TABLE walk84;
+CREATE TABLE walk84 AS (
+  SELECT * EXCLUDE (Shape),
+  Shape AS geometry,
+  ST_Hilbert(
+    Shape, 
+    ST_Extent(ST_MakeEnvelope(-125.00, 24.39, -66.93, 49.38))
+        ) AS bbox_geom
+  FROM ST_Read(Natl_WI.gdb)
+  ORDER BY bbox_geom
+  );
+  
+  
+-- See if the table looks good
+SELECT * FROM walk84 LIMIT 10;
+
+
+
+--- Export to one large parquet file
+COPY walk84 TO 'walkability_wgs84.parquet' (FORMAT parquet);
+
+-- Export to parquet files using hive partitioning on state and county FIPS
+COPY(
+    SELECT * 
+    FROM walk84
+    ) 
+TO 'walkability_hive' 
+(FORMAT 'parquet', COMPRESSION 'zstd', PARTITION_BY (STATEFP, COUNTYFP));
+
+```
+
